@@ -1,0 +1,67 @@
+version: '3.8'
+
+services:
+  # 1. Feature Store (Low Latency Enrichment)
+  redis:
+    image: redis:7-alpine
+    container_name: surge_redis
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - surge_network
+
+  # 2. Distributed Streaming Platform (KRaft Mode)
+  kafka:
+    image: bitnami/kafka:3.5
+    container_name: surge_kafka
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      # Enable KRaft mode (No Zookeeper)
+      - KAFKA_ENABLE_KRAFT=yes
+      - KAFKA_CFG_NODE_ID=1
+      - KAFKA_CFG_PROCESS_ROLES=controller,broker
+      # Listeners for internal Docker network and external local machine access
+      - KAFKA_CFG_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://localhost:9092
+      - KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      - KAFKA_CFG_CONTROLLER_QUORUM_VOTERS=1@kafka:9093
+      - KAFKA_CFG_CONTROLLER_LISTENER_NAMES=CONTROLLER
+      - ALLOW_PLAINTEXT_LISTENER=yes
+    networks:
+      - surge_network
+
+  # 3. Model Registry & Tracking
+  mlflow:
+    image: python:3.10-slim
+    container_name: surge_mlflow
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - ./mlruns:/app/mlruns
+    working_dir: /app
+    command: >
+      bash -c "pip install mlflow==2.7.1 && mlflow ui --host 0.0.0.0 --port 5000"
+    networks:
+      - surge_network
+
+  # 4. Synchronous API (Version 1 - kept alive as a fallback/healthcheck)
+  api:
+    build: .
+    container_name: surge_api
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./mlruns:/app/mlruns
+    env_file:
+      - .env
+    depends_on:
+      - mlflow
+      - redis
+      - kafka
+    networks:
+      - surge_network
+
+networks:
+  surge_network:
+    driver: bridge
